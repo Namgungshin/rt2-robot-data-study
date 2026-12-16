@@ -24,7 +24,7 @@ IDLE_WARN_RATIO = 0.50         # 전체 프레임의 50% 이상 정지 시 확�
 def inspect_episode(ep_id: str, ep_df: pd.DataFrame) -> dict:
     """단일 에피소드의 품질 지표를 계산하고 PASS / CHECK_NEEDED / FAIL을 판정."""
     timestamps = ep_df["timestamp"].to_numpy(dtype=np.float64)
-    actions = np.stack(ep_df["action"].values).astype(np.float64)
+    actions = np.stack([np.asarray(action, dtype=np.float64) for action in ep_df["action"]])
 
     n_frames = len(ep_df)
     has_nan = bool(np.isnan(actions).any() or np.isinf(actions).any())
@@ -89,16 +89,20 @@ def make_synthetic_fault_episodes(base_ep: pd.DataFrame) -> dict[str, pd.DataFra
 
     # 2) 센서/통신 스파이크 (단 1프레임에서 관절 값 급튐)
     ep_spike = base_ep.copy().reset_index(drop=True)
-    spike_action = np.array(ep_spike.loc[200, "action"], dtype=np.float32).copy()
+    spike_actions = ep_spike["action"].to_numpy(dtype=object).copy()
+    spike_action = np.array(spike_actions[200], dtype=np.float32).copy()
     spike_action[3] += 2.5
-    ep_spike.at[200, "action"] = spike_action
+    spike_actions[200] = spike_action
+    ep_spike["action"] = spike_actions
     faults["SYNTH_action_spike"] = ep_spike
 
     # 3) 장시간 정지 (후반 65% 구간이 멈춤)
     ep_idle = base_ep.copy().reset_index(drop=True)
-    frozen_action = np.array(ep_idle.loc[140, "action"], dtype=np.float32).copy()
+    idle_actions = ep_idle["action"].to_numpy(dtype=object).copy()
+    frozen_action = np.array(idle_actions[140], dtype=np.float32).copy()
     for idx in range(140, len(ep_idle)):
-        ep_idle.at[idx, "action"] = frozen_action
+        idle_actions[idx] = frozen_action
+    ep_idle["action"] = idle_actions
     faults["SYNTH_long_idle"] = ep_idle
 
     return faults
@@ -114,7 +118,10 @@ def main() -> None:
 
     records = []
     for ep_num, ep_df in df.groupby("episode_index"):
-        records.append(inspect_episode(f"ep_{int(ep_num):03d}", ep_df))
+        if not isinstance(ep_num, (int, np.integer)):
+            raise TypeError(f"episode_index must be an integer, got {type(ep_num).__name__}")
+        episode_num = int(ep_num)
+        records.append(inspect_episode(f"ep_{episode_num:03d}", ep_df))
 
     base_ep = df[df["episode_index"] == 0].copy()
     for synth_name, synth_df in make_synthetic_fault_episodes(base_ep).items():
